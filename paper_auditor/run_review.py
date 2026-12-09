@@ -1,0 +1,229 @@
+from __future__ import annotations
+
+import argparse
+import time
+from pathlib import Path
+from typing import Any
+
+from citations import validate_collection_citations, validate_dossier_citations
+from ingest import ingest_paper_folder
+from offline_reviewer import audit_paper_offline, build_collection_summary_offline
+from schemas import Citation, CollectionSummary, PaperDossier
+from verify_data import run_deterministic_data_checks, run_script_checks
+
+
+def _format_citations(citations: list[Citation]) -> str:
+    if not citations:
+        return "None provided"
+    return "; ".join(
+        f"`{c.paper_id}:{c.file_path}` ({c.location})" + (f" — *\"{c.excerpt}\"*" if c.excerpt else "")
+        for c in citations
+    )
+
+
+def render_dossier_markdown(dossier: PaperDossier, citation_warnings: list[str]) -> str:
+    lines: list[str] = [
+        f"# Review Dossier: {dossier.title} (`{dossier.paper_id}`)",
+        "",
+        "## Summary",
+        dossier.summary,
+        "",
+        "## Main Claims",
+    ]
+    for idx, claim in enumerate(dossier.main_claims, start=1):
+        lines.append(f"{idx}. {claim}")
+
+    lines.extend(["", "## Evidence Check"])
+    for ev in dossier.evidence_check:
+        lines.append(f"### Claim {ev.claim_number}: {ev.claim_text}")
+        lines.append(f"- **Verdict:** {ev.verdict}")
+        lines.append(f"- **Rationale:** {ev.rationale}")
+        lines.append(f"- **Citations:** {_format_citations(ev.citations)}")
+        lines.append("")
+
+    lines.extend([
+        "## Data and Code Check",
+        f"- **Citations:** {_format_citations(dossier.data_and_code_check.citations)}",
+        "### Verified",
+    ])
+    lines.extend([f"- {x}" for x in (dossier.data_and_code_check.verified or ["None verified"])])
+    lines.extend(["", "### Failed"])
+    lines.extend([f"- {x}" for x in (dossier.data_and_code_check.failed or ["None failed"])])
+    lines.extend(["", "### Could Not Be Run"])
+    lines.extend([f"- {x}" for x in (dossier.data_and_code_check.could_not_run or ["None"])])
+
+    lines.extend([
+        "",
+        "## Reporting Gaps",
+        "### Documented Problems",
+    ])
+    lines.extend([f"- {x}" for x in (dossier.reporting_gaps.documented_problems or ["None noted"])])
+    lines.extend(["", "### Missing Information"])
+    lines.extend([f"- {x}" for x in (dossier.reporting_gaps.missing_information or ["None noted"])])
+
+    lines.extend(["", "## Questions for the Authors"])
+    if dossier.questions_for_authors:
+        for q in dossier.questions_for_authors:
+            lines.append(
+                f"- **Regarding {q.related_claim_or_gap}:** {q.question} "
+                f"*(Citations: {_format_citations(q.citations)})*"
+            )
+    else:
+        lines.append("- None")
+
+    lines.extend([
+        "",
+        "## Recommendation",
+        f"- **Decision:** {dossier.recommendation}",
+        f"- **Confidence:** {dossier.confidence}",
+        f"- **Rationale:** {dossier.recommendation_rationale}",
+    ])
+
+    if citation_warnings:
+        lines.extend(["", "## Citation Guardrail Warnings"])
+        lines.extend([f"- {w}" for w in citation_warnings])
+
+    return "\n".join(lines) + "\n"
+
+
+def render_collection_markdown(summary: CollectionSummary, warnings: list[str] | None = None) -> str:
+    lines: list[str] = [
+        "# Collection Summary",
+        "",
+        "## Conflicting Findings Across Papers",
+    ]
+    if summary.conflicting_findings:
+        for item in summary.conflicting_findings:
+            papers = ", ".join(f"`{p}`" for p in item.papers_involved)
+            lines.append(
+                f"- **{item.topic}** ({papers}): {item.description} "
+                f"*(Citations: {_format_citations(item.citations)})*"
+            )
+    else:
+        lines.append("- No cross-paper conflicts identified.")
+
+    lines.extend(["", "## Studies Sharing the Same Data"])
+    if summary.shared_data_studies:
+        for grp in summary.shared_data_studies:
+            papers = ", ".join(f"`{p}`" for p in grp.papers_involved)
+            lines.append(
+                f"- **{grp.dataset_or_cohort}** ({papers}): {grp.evidence_and_notes} "
+                f"*(Citations: {_format_citations(grp.citations)})*"
+            )
+    else:
+        lines.append("- No shared datasets/cohorts confirmed.")
+
+    lines.extend(["", "## Further Evidence Needed"])
+    lines.extend([f"- {req}" for req in (summary.further_evidence_needed or ["None specified."])])
+
+    if warnings:
+        lines.extend(["", "## Collection Citation Warnings"])
+        lines.extend([f"- {w}" for w in warnings])
+
+    return "\n".join(lines) + "\n"
+
+
+def _looks_like_paper_folder(folder: Path) -> bool:
+    if not folder.is_dir():
+        return False
+    return (folder / "paper.pdf").exists() or (folder / "data").exists() or (folder / "supplements").exists()
+
+
+def discover_paper_folders(target: Path) -> list[Path]:
+    """
+    Collection-first discovery:
+    1. If target contains child paper folders (directly or under AI_Robotix_Hackathon_Papers/),
+       return those child paper folders even if target has a root README.md.
+    2. Otherwise, if target itself looks like a single paper folder, return [target].
+    """
+    if not target.exists():
+        return []
+
+    search_roots = [target]
+    nested_bundle = target / "AI_Robotix_Hackathon_Papers"
+    if nested_bundle.is_dir():
+        search_roots.append(nested_bundle)
+
+    child_papers: list[Path] = []
+    for root in search_roots:
+        for child in sorted(root.iterdir()):
+            if _looks_like_paper_folder(child):
+                child_papers.append(child)
+
+    if child_papers:
+        return child_papers
+
+    if _looks_like_paper_folder(target):
+        return [target]
+
+    return []
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Locally audit scientific papers, data, and supplements.")
+    parser.add_argument("--input-dir", required=True, help="Path to a single paper folder or collection folder")
+    parser.add_argument("--out-dir", required=True, help="Directory where dossiers and summary will be written")
+    parser.add_argument(
+        "--run-code",
+        action="store_true",
+        help="Run discovered .py/.R scripts inside a temporary copied folder with minimal env (not a VM sandbox)",
+    )
+    parser.add_argument(
+        "--ocr",
+        action="store_true",
+        help="Attempt local OCR on low-text PDF pages if pytesseract and pdf2image are installed",
+    )
+    args = parser.parse_args()
+
+    input_path = Path(args.input_dir).resolve()
+    out_dir = Path(args.out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    paper_folders = discover_paper_folders(input_path)
+    if not paper_folders:
+        raise FileNotFoundError(f"No paper folders found under {input_path}")
+
+    dossiers: list[PaperDossier] = []
+    manifests: list[dict[str, Any]] = []
+    manifests_by_paper: dict[str, dict[str, Any]] = {}
+    known_files_by_paper: dict[str, set[str]] = {}
+
+    for folder in paper_folders:
+        t0 = time.perf_counter()
+        manifest = ingest_paper_folder(folder, enable_ocr=args.ocr)
+        data_checks = run_deterministic_data_checks(folder)
+        script_checks = run_script_checks(folder, execute=args.run_code)
+        dossier = audit_paper_offline(manifest, data_checks, script_checks=script_checks)
+        elapsed = time.perf_counter() - t0
+
+        known_files = {
+            p.relative_to(folder).as_posix()
+            for p in folder.rglob("*")
+            if p.is_file()
+        }
+        known_files_by_paper[dossier.paper_id] = known_files
+        manifests_by_paper[dossier.paper_id] = manifest
+        warnings = validate_dossier_citations(dossier, manifest, known_files)
+
+        paper_out = out_dir / dossier.paper_id
+        paper_out.mkdir(parents=True, exist_ok=True)
+        (paper_out / "dossier.json").write_text(dossier.model_dump_json(indent=2), encoding="utf-8")
+        (paper_out / "dossier.md").write_text(render_dossier_markdown(dossier, warnings), encoding="utf-8")
+
+        dossiers.append(dossier)
+        manifests.append(manifest)
+        print(f"[{dossier.paper_id}] completed in {elapsed:.1f}s (warnings: {len(warnings)})")
+
+    if len(dossiers) > 1:
+        collection = build_collection_summary_offline(dossiers, manifests=manifests)
+        coll_warnings = validate_collection_citations(collection, manifests_by_paper, known_files_by_paper)
+        (out_dir / "collection_summary.json").write_text(collection.model_dump_json(indent=2), encoding="utf-8")
+        (out_dir / "collection_summary.md").write_text(
+            render_collection_markdown(collection, warnings=coll_warnings),
+            encoding="utf-8",
+        )
+        print(f"Wrote collection summary to {out_dir} (warnings: {len(coll_warnings)})")
+
+
+if __name__ == "__main__":
+    main()
