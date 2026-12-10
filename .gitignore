@@ -3,3 +3,5 @@
 /paper_auditor/outputs/
 **/__pycache__/
 *.py[cod]
+.env
+.env.*

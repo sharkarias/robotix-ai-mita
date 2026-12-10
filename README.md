@@ -1,6 +1,6 @@
 # Local Scientific Paper Audit Tool
 
-This project creates a structured, source-linked audit dossier for each paper folder and a heuristic summary when auditing a collection. The current command-line workflow is **local and offline**: it does not call an AI model or require an API key. It combines PDF and data extraction with deterministic checks and rule-based claim matching.
+This project creates a structured, source-linked audit dossier for each paper folder and a heuristic summary when auditing a collection. By default, the command-line workflow is **local and offline** and does not require an API key. An optional Gemini mode can review selected paper excerpts when explicitly enabled.
 
 > **Important:** This is an early audit aid, not an automated scientific referee. Its verdicts and recommendations are heuristic and require human review. See [Limitations](#limitations).
 
@@ -17,6 +17,7 @@ The default offline workflow requires no API key. Optional capabilities have ext
 
 - **OCR:** install `pytesseract` and `pdf2image`, plus the local Tesseract OCR and Poppler tools required by those packages.
 - **R data/script support:** install R and make `Rscript` available on `PATH`. `jsonlite` is recommended for readable `.rda` inspection results.
+- **AI-assisted review:** set a Google Gemini API key in `GEMINI_API_KEY`. The feature uses Python's standard library and adds no package dependency.
 
 ## Run the Auditor
 
@@ -40,11 +41,26 @@ If the terminal is already in `paper_auditor`, use paths relative to that direct
 python run_review.py --input-dir ..\ai-robotix-hackathon\AI_Robotix_Hackathon_Papers\01_Meigs_2008_Type_2_Diabetes --out-dir .\outputs
 ```
 
+### Optional Gemini-assisted review
+
+AI review is opt-in. The offline reviewer remains the default, and AI suggestions do not replace its verdicts or recommendation. Set the key in the current PowerShell session, then add `--ai-assisted`:
+
+```powershell
+$env:GEMINI_API_KEY = "<your Gemini API key>"
+python paper_auditor\run_review.py --input-dir .\ai-robotix-hackathon\AI_Robotix_Hackathon_Papers\01_Meigs_2008_Type_2_Diabetes --out-dir .\outputs --ai-assisted
+```
+
+The default model is `gemini-4-hydrogen`; choose another supported model with `--gemini-model MODEL`. The API receives selected excerpts from the ingested manuscript, eligible supplement PDFs, and relevant CSV/Excel rows. The request is stateless (`store=false`), uses no web search, and the API key is read from the environment rather than saved in the project. Paper text is treated as untrusted input. Returned source IDs and exact quotes are checked locally; invalid AI citations are rejected and shown as warnings.
+
+Use AI mode only when the contest rules and your data-handling requirements permit sending these excerpts to Google. Network/API failures stop AI mode with an explicit error. If Gemini returns an incomplete interaction, the tool reports its status, provider details, and token usage when available; try reducing `--max-claims` if generation still stops early. API charges are not estimated by the tool, so check Google's current model pricing and your account terms. The AI section in the report is advisory and requires human verification.
+
 ### Optional flags
 
 - `--ocr` — attempt local OCR on low-text PDF pages.
 - `--run-code` — execute discovered `.py` and `.R` scripts from a temporary copy.
 - `--max-claims N` — set the maximum number of candidate claims per paper; defaults to `5`, and `0` means no cap on cue matches.
+- `--ai-assisted` — opt in to a Gemini review; requires `GEMINI_API_KEY`.
+- `--gemini-model MODEL` — select the Gemini model used with `--ai-assisted`.
 - `--help` — show available command-line options.
 
 Only use `--run-code` with scripts you trust. A temporary copy, minimal environment, and timeout do **not** make this a secure OS sandbox; scripts may still have access to resources available to the current user.
@@ -85,7 +101,7 @@ From the repository root:
 python -m unittest discover -s paper_auditor -p "test*.py" -v
 ```
 
-The tests cover collection discovery with a root README, conservative and row-matched offline verdicts, citation checks/rendering, Python script execution from a temporary copy, and behavior when `Rscript` is unavailable.
+The tests cover collection discovery with a root README, conservative and row-matched offline verdicts, citation checks/rendering, mocked Gemini responses and citation guards, Python script execution from a temporary copy, and behavior when `Rscript` is unavailable.
 
 
 
@@ -133,6 +149,7 @@ The tests cover collection discovery with a root README, conservative and row-ma
 - Checks excerpts against the ingested source text or table records when possible.
 - Renders citation warnings in the Markdown dossier or collection summary.
 - Writes both JSON and Markdown outputs.
+- With `--ai-assisted`, adds a separate advisory review with claim suggestions, validated source quotes, concerns, and reported token usage. Offline verdicts and the recommendation remain unchanged.
 
 ## Project Files
 
@@ -140,6 +157,7 @@ The tests cover collection discovery with a root README, conservative and row-ma
 README.md
 paper_auditor/
 ├── citations.py         # Citation path, location, and excerpt checks
+├── ai_reviewer.py       # Optional Gemini review and local quote validation
 ├── ingest.py            # PDF/OCR, table, text/code, and R-data ingestion
 ├── offline_reviewer.py  # Rule-based paper and collection reviews
 ├── requirements.txt     # Python dependencies
@@ -149,7 +167,7 @@ paper_auditor/
 └── verify_data.py       # Table statistics and optional script execution
 ```
 
-The supported CLI is local and offline; it uses no AI model, API provider, or API key.
+The CLI is local and offline by default. Only `--ai-assisted` sends selected paper excerpts to the configured Gemini API.
 
 ## Input Folder Layout
 
