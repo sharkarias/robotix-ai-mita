@@ -54,8 +54,16 @@ def _fit_summary_150_words(title: str, claims: list[str], data_checks: list[dict
     return " ".join(words[:147]) + "..."
 
 
-def _extract_claims_with_locations(manifest: dict[str, Any], limit: int = 5) -> list[tuple[str, str, str]]:
-    """Find a bounded set of claim-like sentences and preserve their page locations."""
+def _extract_claims_with_locations(
+    manifest: dict[str, Any],
+    limit: int | None = 5,
+) -> list[tuple[str, str, str]]:
+    """Find cue-matching sentences, optionally limiting their count."""
+    if limit is not None and limit < 0:
+        raise ValueError("Claim limit must be zero or a positive integer.")
+    if limit == 0:
+        limit = None
+
     candidates: list[tuple[str, str, str]] = []
     paper_pdf = manifest.get("paper_pdf") or {}
     for page_obj in paper_pdf.get("pages", []):
@@ -63,12 +71,15 @@ def _extract_claims_with_locations(manifest: dict[str, Any], limit: int = 5) -> 
         for sent in _split_sentences(page_obj.get("text", "")):
             if _CLAIM_CUES.search(sent):
                 candidates.append((sent[:280], "paper.pdf", f"page {page_num}"))
-            if len(candidates) >= limit:
+            if limit is not None and len(candidates) >= limit:
                 return candidates
 
     if not candidates and paper_pdf.get("pages"):
         first_page = paper_pdf["pages"][0]
-        for sent in _split_sentences(first_page.get("text", ""))[:limit]:
+        fallback_sentences = _split_sentences(first_page.get("text", ""))
+        if limit is not None:
+            fallback_sentences = fallback_sentences[:limit]
+        for sent in fallback_sentences:
             candidates.append((sent[:280], "paper.pdf", f"page {first_page.get('page', 1)}"))
 
     return candidates
@@ -125,11 +136,12 @@ def audit_paper_offline(
     manifest: dict[str, Any],
     data_checks: list[dict[str, Any]],
     script_checks: list[dict[str, Any]] | None = None,
+    max_claims: int = 5,
 ) -> PaperDossier:
-    """Build a heuristic dossier using only the ingested paper and its allowed data."""
+    """Build an offline dossier, optionally limiting candidate claims per paper."""
     paper_id = manifest["paper_id"]
     title = paper_id.replace("_", " ")
-    raw_claims = _extract_claims_with_locations(manifest, limit=5)
+    raw_claims = _extract_claims_with_locations(manifest, limit=max_claims)
     script_checks = script_checks or []
 
     main_claims = [c[0] for c in raw_claims] or [

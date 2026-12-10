@@ -185,6 +185,13 @@ def main() -> None:
     parser.add_argument("--input-dir", required=True, help="Path to a single paper folder or collection folder")
     parser.add_argument("--out-dir", required=True, help="Directory where dossiers and summary will be written")
     parser.add_argument(
+        "--max-claims",
+        type=int,
+        default=5,
+        metavar="N",
+        help="Maximum candidate claims per paper (default: 5; use 0 for all cue matches)",
+    )
+    parser.add_argument(
         "--run-code",
         action="store_true",
         help="Run discovered .py/.R scripts inside a temporary copied folder with minimal env (not a VM sandbox)",
@@ -195,6 +202,8 @@ def main() -> None:
         help="Attempt local OCR on low-text PDF pages if pytesseract and pdf2image are installed",
     )
     args = parser.parse_args()
+    if args.max_claims < 0:
+        parser.error("--max-claims must be zero or a positive integer.")
 
     input_path = Path(args.input_dir).resolve()
     out_dir = Path(args.out_dir).resolve()
@@ -214,7 +223,12 @@ def main() -> None:
         manifest = ingest_paper_folder(folder, enable_ocr=args.ocr)
         data_checks = run_deterministic_data_checks(folder)
         script_checks = run_script_checks(folder, execute=args.run_code)
-        dossier = audit_paper_offline(manifest, data_checks, script_checks=script_checks)
+        dossier = audit_paper_offline(
+            manifest,
+            data_checks,
+            script_checks=script_checks,
+            max_claims=args.max_claims,
+        )
         elapsed = time.perf_counter() - t0
         dossier.execution_time_seconds = round(elapsed, 3)
         dossier.estimated_api_cost_usd = 0.0

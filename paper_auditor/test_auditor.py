@@ -70,6 +70,33 @@ class LocalAuditorTests(unittest.TestCase):
             dossier = audit_paper_offline(manifest, checks)
             self.assertEqual(dossier.evidence_check[0].verdict, "Verified")
 
+    def test_claim_count_can_be_limited_or_unlimited(self) -> None:
+        """Respect a requested claim cap and allow zero to mean unlimited."""
+        sentences = [
+            f"We show result group {number} is associated with cancer risk in this cohort."
+            for number in range(1, 8)
+        ]
+        manifest = {
+            "paper_id": "Claim_Limit_Test",
+            "paper_pdf": {
+                "pages": [{"page": 1, "text": " ".join(sentences)}],
+            },
+            "supplements": {},
+            "data_files": {},
+            "text_and_code_files": {},
+            "other_files": [],
+        }
+
+        limited = audit_paper_offline(manifest, [], max_claims=3)
+        unlimited = audit_paper_offline(manifest, [], max_claims=0)
+        default = audit_paper_offline(manifest, [])
+
+        self.assertEqual(len(limited.evidence_check), 3)
+        self.assertEqual(len(unlimited.evidence_check), 7)
+        self.assertEqual(len(default.evidence_check), 5)
+        with self.assertRaisesRegex(ValueError, "Claim limit"):
+            audit_paper_offline(manifest, [], max_claims=-1)
+
     def test_excerpt_and_collection_citation_validation(self) -> None:
         """Check citation excerpts, collection references, and rendered warnings."""
         manifest = {

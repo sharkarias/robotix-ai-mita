@@ -44,6 +44,7 @@ python run_review.py --input-dir ..\ai-robotix-hackathon\AI_Robotix_Hackathon_Pa
 
 - `--ocr` — attempt local OCR on low-text PDF pages.
 - `--run-code` — execute discovered `.py` and `.R` scripts from a temporary copy.
+- `--max-claims N` — set the maximum number of candidate claims per paper; defaults to `5`, and `0` means no cap on cue matches.
 - `--help` — show available command-line options.
 
 Only use `--run-code` with scripts you trust. A temporary copy, minimal environment, and timeout do **not** make this a secure OS sandbox; scripts may still have access to resources available to the current user.
@@ -117,7 +118,7 @@ The tests cover collection discovery with a root README, conservative and row-ma
 
 ### Offline review dossiers
 
-- Extracts up to five candidate claims using text cues from the paper PDF.
+- Extracts candidate claims using text cues from the paper PDF. The default maximum is five per paper; use `--max-claims N` to change it, or `--max-claims 0` to include all cue matches.
 - Marks a claim `Verified` only when there is both topical word overlap with a table column/row label and a matching numeric value in that same row. Otherwise the offline reviewer uses `Cannot be assessed`; it does not currently assign `Contradicted`.
 - Produces a validated `PaperDossier` with a summary capped at 150 words, evidence checks, data/code results, reporting gaps, author questions, and a recommendation.
 - For multiple papers, writes a collection summary. Shared-cohort candidates come from a fixed list of terms (such as APOE, Alzheimer's, Framingham, ROSMAP, and TCGA). The current conflict summary reflects differences in dossier recommendations, not a full scientific comparison.
@@ -173,7 +174,7 @@ The primary manuscript must be named `paper.pdf`. Eligible supplement PDFs are r
 
 ## Limitations
 
-- The offline claim extractor is cue-based and can select title/header text or miss important claims. It only returns up to five candidate claims.
+- The offline claim extractor is cue-based and can select title/header text or miss important claims. It returns up to five by default; `--max-claims 0` includes all cue matches and may produce noisy reports.
 - A row-level keyword and numeric match is a screening heuristic, not proof of statistical validity or causal support. The tool does not reproduce an entire analysis or independently assess methods.
 - `Contradicted` is part of the dossier schema but is not currently produced by the offline reviewer.
 - Row-level claim matching uses at most 200 rows per table/sheet. Ingestion retains at most 500 CSV rows and 250 rows per Excel sheet; files may contain additional data.
