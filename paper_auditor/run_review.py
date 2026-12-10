@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import os
 import time
 from pathlib import Path
 from typing import Any
 
+from ai_reviewer import GeminiReviewError, review_paper_with_gemini
 from citations import validate_collection_citations, validate_dossier_citations
 from ingest import ingest_paper_folder
 from offline_reviewer import audit_paper_offline, build_collection_summary_offline
@@ -63,6 +65,46 @@ def render_dossier_markdown(dossier: PaperDossier, citation_warnings: list[str])
         lines.append(f"- **Citations:** {_format_citations(ev.citations)}")
         lines.append("")
 
+    if dossier.ai_review is not None:
+        review = dossier.ai_review
+        lines.extend([
+            "## AI-Assisted Evidence Review",
+            (
+                "> These are model-generated suggestions, not the offline verdicts or the official "
+                "recommendation. Each displayed citation was checked against the supplied source text."
+            ),
+            "",
+            f"- **Provider/model:** {review.provider} / `{review.model}`",
+            f"- **Selected source excerpts:** {review.source_count}",
+            f"- **Scope:** {review.scope_note}",
+            (
+                f"- **Token usage:** input {review.input_tokens if review.input_tokens is not None else 'not reported'}, "
+                f"output {review.output_tokens if review.output_tokens is not None else 'not reported'}, "
+                f"total {review.total_tokens if review.total_tokens is not None else 'not reported'}"
+            ),
+            "",
+            "### Claim Suggestions",
+        ])
+        for item in review.claim_assessments:
+            lines.extend([
+                f"#### Claim {item.claim_number}: {item.status.replace('_', ' ').title()}",
+                item.analysis,
+                f"- **Validated evidence:** {_format_citations(item.citations)}",
+                "",
+            ])
+        lines.append("### AI-Identified Concerns")
+        if review.concerns:
+            for item in review.concerns:
+                lines.extend([
+                    f"- **{item.concern}:** {item.explanation} "
+                    f"*(Evidence: {_format_citations(item.citations)})*",
+                ])
+        else:
+            lines.append("- No source-grounded concerns were returned.")
+        if review.citation_warnings:
+            lines.extend(["", "### Rejected AI Citations"])
+            lines.extend([f"- {warning}" for warning in review.citation_warnings])
+
     lines.extend([
         "## Data and Code Check",
         f"- **Citations:** {_format_citations(dossier.data_and_code_check.citations)}",
@@ -115,7 +157,12 @@ def render_dossier_markdown(dossier: PaperDossier, citation_warnings: list[str])
         f"- **Elapsed time:** {dossier.execution_time_seconds:.2f} seconds"
         if dossier.execution_time_seconds is not None else "- **Elapsed time:** Not recorded",
         f"- **Estimated API cost:** ${dossier.estimated_api_cost_usd:.4f}"
-        if dossier.estimated_api_cost_usd is not None else "- **Estimated API cost:** Not recorded",
+        if dossier.estimated_api_cost_usd is not None
+        else (
+            "- **Estimated API cost:** Not calculated; check current Gemini pricing."
+            if dossier.ai_review is not None
+            else "- **Estimated API cost:** Not recorded"
+        ),
     ])
 
     if citation_warnings:
@@ -223,9 +270,22 @@ def main() -> None:
         action="store_true",
         help="Attempt local OCR on low-text PDF pages if pytesseract and pdf2image are installed",
     )
+    parser.add_argument(
+        "--ai-assisted",
+        action="store_true",
+        help="Opt in to a Gemini review of selected source excerpts (requires GEMINI_API_KEY)",
+    )
+    parser.add_argument(
+        "--gemini-model",
+        default="gemini-4-hydrogen",
+        help="Gemini model for --ai-assisted (default: gemini-4-hydrogen)",
+    )
     args = parser.parse_args()
     if args.max_claims < 0:
         parser.error("--max-claims must be zero or a positive integer.")
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if args.ai_assisted and not api_key:
+        parser.error("--ai-assisted requires GEMINI_API_KEY to be set in the environment.")
 
     input_path = Path(args.input_dir).resolve()
     out_dir = Path(args.out_dir).resolve()
@@ -251,9 +311,20 @@ def main() -> None:
             script_checks=script_checks,
             max_claims=args.max_claims,
         )
+        if args.ai_assisted:
+            try:
+                dossier.ai_review = review_paper_with_gemini(
+                    dossier,
+                    manifest,
+                    data_checks,
+                    api_key=api_key or "",
+                    model=args.gemini_model,
+                )
+            except GeminiReviewError as exc:
+                raise SystemExit(f"AI-assisted review failed for {dossier.paper_id}: {exc}") from exc
         elapsed = time.perf_counter() - t0
         dossier.execution_time_seconds = round(elapsed, 3)
-        dossier.estimated_api_cost_usd = 0.0
+        dossier.estimated_api_cost_usd = None if args.ai_assisted else 0.0
 
         known_files = {
             p.relative_to(folder).as_posix()
@@ -271,7 +342,21 @@ def main() -> None:
 
         dossiers.append(dossier)
         manifests.append(manifest)
-        print(f"[{dossier.paper_id}] completed in {elapsed:.1f}s (warnings: {len(warnings)})")
+        token_summary = ""
+        warning_count = len(warnings)
+        if dossier.ai_review is not None:
+            warning_count += len(dossier.ai_review.citation_warnings)
+            input_tokens = dossier.ai_review.input_tokens
+            output_tokens = dossier.ai_review.output_tokens
+            if input_tokens is not None or output_tokens is not None:
+                token_summary = (
+                    f", Gemini tokens: {input_tokens if input_tokens is not None else '?'} in/"
+                    f"{output_tokens if output_tokens is not None else '?'} out"
+                )
+        print(
+            f"[{dossier.paper_id}] completed in {elapsed:.1f}s "
+            f"(warnings: {warning_count}{token_summary})"
+        )
 
     if len(dossiers) > 1:
         collection = build_collection_summary_offline(dossiers, manifests=manifests)

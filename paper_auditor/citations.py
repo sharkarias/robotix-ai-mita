@@ -103,6 +103,11 @@ def validate_dossier_citations(
     all_citations.extend(dossier.data_and_code_check.citations)
     for q in dossier.questions_for_authors:
         all_citations.extend(q.citations)
+    if dossier.ai_review is not None:
+        for item in dossier.ai_review.claim_assessments:
+            all_citations.extend(item.citations)
+        for item in dossier.ai_review.concerns:
+            all_citations.extend(item.citations)
 
     for c in all_citations:
         warnings.extend(validate_single_citation(c, manifest, known_files))

@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 Verdict = Literal["Verified", "Contradicted", "Cannot be assessed"]
 Recommendation = Literal["Accept", "Minor revision", "Major revision", "Reject"]
 Confidence = Literal["High", "Medium", "Low"]
+AIClaimStatus = Literal["potential_support", "potential_concern", "not_located", "ambiguous"]
 ASSESSMENT_SCOPE = (
     "Automated row screen only: a candidate claim needs topical overlap with a row or column label "
     "and at least one claim number matching a numeric cell in that row within 0.001. The check does "
@@ -53,6 +54,32 @@ class AuthorQuestion(BaseModel):
     citations: list[Citation] = Field(default_factory=list)
 
 
+class AIClaimAssessment(BaseModel):
+    claim_number: int = Field(..., ge=1)
+    status: AIClaimStatus
+    analysis: str
+    citations: list[Citation] = Field(default_factory=list)
+
+
+class AIConcern(BaseModel):
+    concern: str
+    explanation: str
+    citations: list[Citation] = Field(default_factory=list)
+
+
+class AIReview(BaseModel):
+    provider: str
+    model: str
+    source_count: int = Field(..., ge=0)
+    scope_note: str
+    claim_assessments: list[AIClaimAssessment] = Field(default_factory=list)
+    concerns: list[AIConcern] = Field(default_factory=list)
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    total_tokens: int | None = Field(default=None, ge=0)
+    citation_warnings: list[str] = Field(default_factory=list)
+
+
 class PaperDossier(BaseModel):
     paper_id: str
     title: str
@@ -66,6 +93,7 @@ class PaperDossier(BaseModel):
     data_and_code_check: DataAndCodeCheck
     reporting_gaps: ReportingGaps
     questions_for_authors: list[AuthorQuestion] = Field(default_factory=list)
+    ai_review: AIReview | None = None
     recommendation: Recommendation
     confidence: Confidence
     recommendation_rationale: str

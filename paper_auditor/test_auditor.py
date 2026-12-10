@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from ai_reviewer import GeminiReviewError, review_paper_with_gemini
 from citations import validate_collection_citations, validate_dossier_citations
 from ingest import _try_ocr_page, ingest_paper_folder
 from offline_reviewer import audit_paper_offline, build_collection_summary_offline
@@ -258,6 +260,250 @@ class LocalAuditorTests(unittest.TestCase):
         with patch.dict("sys.modules", {"pdf2image": None, "pytesseract": None}):
             with self.assertRaisesRegex(RuntimeError, "OCR was requested"):
                 _try_ocr_page(Path("paper.pdf"), 1)
+
+    def test_ai_review_accepts_only_exact_quotes_from_claim_sources(self) -> None:
+        """Attach Gemini suggestions only when source IDs and exact quotes validate."""
+        paper_id = "AI_Review_Test"
+        paper_text = "We report sensitivity of 73.4% for panel alpha."
+        row_text = "panel=alpha sensitivity=73.4"
+        manifest = {
+            "paper_id": paper_id,
+            "paper_pdf": {
+                "path": "paper.pdf",
+                "pages": [{"page": 1, "text": paper_text}],
+            },
+            "supplements": {},
+            "data_files": {
+                "data/results.csv": {
+                    "format": "csv",
+                    "shape": [1, 2],
+                    "columns": ["panel", "sensitivity"],
+                    "records": [{"panel": "alpha", "sensitivity": 73.4}],
+                },
+            },
+            "text_and_code_files": {},
+            "other_files": [],
+        }
+        data_checks = [{
+            "source": "data/results.csv",
+            "file_path": "data/results.csv",
+            "rows": 1,
+            "columns": ["panel", "sensitivity"],
+            "row_entries": [{
+                "row_number": 1,
+                "labels": ["alpha"],
+                "numeric_fields": {"sensitivity": 73.4},
+                "source_values": ["panel=alpha", "sensitivity=73.4"],
+            }],
+        }, {
+            "source": "supplements/peer_review.csv",
+            "file_path": "supplements/peer_review.csv",
+            "rows": 1,
+            "columns": ["comment"],
+            "row_entries": [{
+                "row_number": 1,
+                "labels": ["private assessment material"],
+                "numeric_fields": {},
+                "source_values": ["comment=private assessment material"],
+            }],
+        }]
+        dossier = audit_paper_offline(manifest, data_checks[:1])
+        self.assertEqual(len(dossier.evidence_check), 1)
+        offline_verdict = dossier.evidence_check[0].verdict
+
+        model_output = {
+            "claim_assessments": [{
+                "claim_number": 1,
+                "status": "potential_support",
+                "analysis": "The data row reports the same sensitivity value for panel alpha.",
+                "evidence": [{"source_id": "S00002", "quote": row_text}],
+            }],
+            "concerns": [],
+        }
+        fake_response = {
+            "status": "completed",
+            "model": "gemini-4-hydrogen",
+            "steps": [{
+                "type": "model_output",
+                "content": [{"type": "text", "text": json.dumps(model_output)}],
+            }],
+            "usage": {
+                "total_input_tokens": 123,
+                "total_output_tokens": 45,
+                "total_tokens": 168,
+            },
+        }
+
+        class FakeResponse:
+            """Provide a minimal context-manager response for the mocked REST call."""
+
+            def __enter__(self) -> FakeResponse:
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return json.dumps(fake_response).encode("utf-8")
+
+        with patch("ai_reviewer.urlopen", return_value=FakeResponse()) as mocked_urlopen:
+            review = review_paper_with_gemini(
+                dossier,
+                manifest,
+                data_checks,
+                api_key="test-key",
+            )
+
+        request = mocked_urlopen.call_args.args[0]
+        request_body = json.loads(request.data.decode("utf-8"))
+        self.assertFalse(request_body["store"])
+        self.assertNotIn("tools", request_body)
+        self.assertGreaterEqual(
+            request_body["generation_config"]["max_output_tokens"],
+            8192,
+        )
+        self.assertNotIn("test-key", request.data.decode("utf-8"))
+        self.assertNotIn("private assessment material", request.data.decode("utf-8"))
+        self.assertEqual(review.claim_assessments[0].status, "potential_support")
+        self.assertEqual(review.claim_assessments[0].citations[0].excerpt, row_text)
+        self.assertEqual(review.input_tokens, 123)
+        self.assertEqual(review.output_tokens, 45)
+        self.assertEqual(review.citation_warnings, [])
+        dossier.ai_review = review
+        self.assertEqual(dossier.evidence_check[0].verdict, offline_verdict)
+        rendered = render_dossier_markdown(dossier, [])
+        self.assertIn("AI-Assisted Evidence Review", rendered)
+        self.assertIn("suggestions, not the offline verdicts", rendered)
+        self.assertEqual(
+            validate_dossier_citations(
+                dossier,
+                manifest,
+                {"paper.pdf", "data/results.csv"},
+            ),
+            [],
+        )
+
+    def test_ai_review_downgrades_unverifiable_support(self) -> None:
+        """Do not show AI support as evidence when its quote fails local verification."""
+        manifest = {
+            "paper_id": "AI_Quote_Guard_Test",
+            "paper_pdf": {
+                "path": "paper.pdf",
+                "pages": [{"page": 1, "text": "We report a sensitivity of 73.4%."}],
+            },
+            "supplements": {},
+            "data_files": {
+                "data/results.csv": {
+                    "format": "csv",
+                    "shape": [1, 1],
+                    "columns": ["sensitivity"],
+                    "records": [{"sensitivity": 73.4}],
+                },
+            },
+            "text_and_code_files": {},
+            "other_files": [],
+        }
+        data_checks = [{
+            "source": "data/results.csv",
+            "file_path": "data/results.csv",
+            "rows": 1,
+            "columns": ["sensitivity"],
+            "row_entries": [{
+                "row_number": 1,
+                "labels": [],
+                "numeric_fields": {"sensitivity": 73.4},
+                "source_values": ["sensitivity=73.4"],
+            }],
+        }]
+        dossier = audit_paper_offline(manifest, data_checks)
+        model_output = {
+            "claim_assessments": [{
+                "claim_number": 1,
+                "status": "potential_support",
+                "analysis": "The supplied material supports the claim.",
+                "evidence": [{"source_id": "S00002", "quote": "invented evidence not in the excerpt."}],
+            }],
+            "concerns": [],
+        }
+        fake_response = {
+            "status": "completed",
+            "steps": [{
+                "type": "model_output",
+                "content": [{"type": "text", "text": json.dumps(model_output)}],
+            }],
+        }
+
+        class FakeResponse:
+            """Provide a minimal context-manager response for the mocked REST call."""
+
+            def __enter__(self) -> FakeResponse:
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return json.dumps(fake_response).encode("utf-8")
+
+        with patch("ai_reviewer.urlopen", return_value=FakeResponse()):
+            review = review_paper_with_gemini(
+                dossier,
+                manifest,
+                data_checks,
+                api_key="test-key",
+            )
+
+        self.assertEqual(review.claim_assessments[0].status, "ambiguous")
+        self.assertEqual(review.claim_assessments[0].citations, [])
+        self.assertTrue(any("rejected quote" in item for item in review.citation_warnings))
+
+    def test_incomplete_gemini_response_explains_token_limit_likelihood(self) -> None:
+        """Explain provider incomplete status without mislabeling it as a network outage."""
+        manifest = {
+            "paper_id": "AI_Incomplete_Test",
+            "paper_pdf": {
+                "path": "paper.pdf",
+                "pages": [{"page": 1, "text": "We report a sensitivity of 73.4%."}],
+            },
+            "supplements": {},
+            "data_files": {},
+            "text_and_code_files": {},
+            "other_files": [],
+        }
+        dossier = audit_paper_offline(manifest, [])
+        fake_response = {
+            "status": "incomplete",
+            "usage": {"total_output_tokens": 8192},
+            "errors": [{
+                "code": "max_tokens",
+                "message": "Output token limit reached.",
+            }],
+        }
+
+        class FakeResponse:
+            """Provide a minimal context-manager response for an incomplete interaction."""
+
+            def __enter__(self) -> FakeResponse:
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return json.dumps(fake_response).encode("utf-8")
+
+        with patch("ai_reviewer.urlopen", return_value=FakeResponse()):
+            with self.assertRaisesRegex(GeminiReviewError, "status: incomplete") as caught:
+                review_paper_with_gemini(
+                    dossier,
+                    manifest,
+                    [],
+                    api_key="test-key",
+                )
+
+        self.assertIn("output-token limit", str(caught.exception))
+        self.assertIn("8192 output tokens", str(caught.exception))
+        self.assertIn("max-claims", str(caught.exception))
 
 
 if __name__ == "__main__":
