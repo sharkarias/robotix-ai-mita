@@ -17,6 +17,7 @@ EXECUTABLE_RUNNERS: dict[str, list[str]] = {
 
 
 def run_deterministic_data_checks(paper_dir: Path) -> list[dict[str, Any]]:
+    """Compute table summaries and row-level values for supported data files."""
     findings: list[dict[str, Any]] = []
 
     for file_path in sorted(paper_dir.rglob("*")):
@@ -39,8 +40,9 @@ def run_deterministic_data_checks(paper_dir: Path) -> list[dict[str, Any]]:
 
 def run_script_checks(paper_dir: Path, execute: bool = False, timeout_sec: int = 20) -> list[dict[str, Any]]:
     """
-    Discovers analysis scripts (.py, .R) and optionally runs them inside a temporary
-    copied directory with a minimal environment (not a full OS/VM sandbox).
+    Discover analysis scripts and optionally run temporary copies with a minimal environment.
+
+    The temporary directory and reduced environment are not an OS or VM sandbox.
     """
     results: list[dict[str, Any]] = []
     scripts = sorted(
@@ -122,6 +124,7 @@ def run_script_checks(paper_dir: Path, execute: bool = False, timeout_sec: int =
 
 
 def _check_dataframe(rel_path: str, sheet_name: str | None, df: pd.DataFrame) -> dict[str, Any]:
+    """Summarize one table and retain a bounded set of rows for claim matching."""
     loc = f"{rel_path}" if sheet_name is None else f"{rel_path} [sheet: {sheet_name}]"
     numeric_cols = df.select_dtypes(include="number").columns.tolist()
     summary_stats: dict[str, Any] = {}

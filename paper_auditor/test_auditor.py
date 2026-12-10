@@ -6,14 +6,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 from citations import validate_collection_citations, validate_dossier_citations
-from ingest import ingest_paper_folder
+from ingest import _try_ocr_page, ingest_paper_folder
 from offline_reviewer import audit_paper_offline, build_collection_summary_offline
 from run_review import discover_paper_folders, render_collection_markdown, render_dossier_markdown
 from verify_data import run_deterministic_data_checks, run_script_checks
 
 
 class LocalAuditorTests(unittest.TestCase):
+    """Exercise the CLI's core ingestion, review, citation, and script behavior."""
+
     def test_collection_with_root_readme_discovers_subfolders(self) -> None:
+        """Ensure a collection README does not hide its paper subfolders."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "bundle"
             (root / "01_Paper_A" / "data").mkdir(parents=True)
@@ -24,6 +27,7 @@ class LocalAuditorTests(unittest.TestCase):
             self.assertEqual([p.name for p in found], ["01_Paper_A", "02_Paper_B"])
 
     def test_unmatched_topic_with_number_stays_cannot_be_assessed(self) -> None:
+        """Avoid treating a coincidental number as evidence for an unrelated claim."""
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "01_Sample_Paper"
             (pdir / "data").mkdir(parents=True)
@@ -45,6 +49,7 @@ class LocalAuditorTests(unittest.TestCase):
             self.assertEqual(dossier.evidence_check[0].verdict, "Cannot be assessed")
 
     def test_row_and_topic_match_verifies_claim(self) -> None:
+        """Verify a claim only when a matching topic and number share a data row."""
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "02_Matched_Paper"
             (pdir / "data").mkdir(parents=True)
@@ -66,6 +71,7 @@ class LocalAuditorTests(unittest.TestCase):
             self.assertEqual(dossier.evidence_check[0].verdict, "Verified")
 
     def test_excerpt_and_collection_citation_validation(self) -> None:
+        """Check citation excerpts, collection references, and rendered warnings."""
         manifest = {
             "paper_id": "A_Alzheimers",
             "paper_pdf": {"path": "paper.pdf", "pages": [{"page": 1, "char_count": 30, "text": "We report APOE in cohort."}]},
@@ -105,7 +111,56 @@ class LocalAuditorTests(unittest.TestCase):
         self.assertTrue(any("Excerpt not found" in w for w in bad_warns))
         self.assertIn("## Data and Code Check", render_dossier_markdown(bad_dossier, bad_warns))
 
+    def test_ingestion_excludes_correction_and_peer_review_sources(self) -> None:
+        """Keep likely prohibited assessments out of the ingested source manifest."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "05_Assessment_Filter"
+            (pdir / "supplements").mkdir(parents=True)
+            (pdir / "supplements" / "correction.pdf").write_bytes(b"not parsed")
+            (pdir / "peer_review.txt").write_text("Reviewer feedback", encoding="utf-8")
+            (pdir / "supplements" / "appendix.txt").write_text(
+                "Correction to: The Example Paper\nThis document contains an update.",
+                encoding="utf-8",
+            )
+
+            manifest = ingest_paper_folder(pdir)
+
+            self.assertEqual(manifest["supplements"], {})
+            self.assertEqual(manifest["text_and_code_files"], {})
+            self.assertEqual(
+                {item["path"] for item in manifest["excluded_assessment_sources"]},
+                {
+                    "supplements/correction.pdf",
+                    "peer_review.txt",
+                    "supplements/appendix.txt",
+                },
+            )
+
+    def test_excluded_correction_does_not_change_offline_recommendation(self) -> None:
+        """Ensure excluded correction metadata does not affect the offline verdict."""
+        manifest = {
+            "paper_id": "06_No_Correction_Evidence",
+            "paper_pdf": {
+                "path": "paper.pdf",
+                "pages": [{"page": 1, "char_count": 80, "text": "The reported risk was 23.4 in this study."}],
+            },
+            "supplements": {},
+            "data_files": {},
+            "text_and_code_files": {},
+            "other_files": [],
+            "excluded_assessment_sources": [
+                {"path": "supplements/correction.pdf", "category": "correction or erratum"},
+            ],
+        }
+
+        dossier = audit_paper_offline(manifest, [])
+
+        self.assertNotIn("correction", dossier.recommendation_rationale.lower())
+        self.assertTrue(dossier.excluded_assessment_sources)
+        self.assertIn("## Competition-Rule Exclusions", render_dossier_markdown(dossier, []))
+
     def test_run_code_temp_copy_execution(self) -> None:
+        """Run an opted-in analysis script from a temporary copy."""
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "03_Code_Paper"
             pdir.mkdir(parents=True)
@@ -117,6 +172,7 @@ class LocalAuditorTests(unittest.TestCase):
             self.assertEqual(res[0]["status"], "passed")
 
     def test_r_script_without_rscript_is_not_run_with_python(self) -> None:
+        """Report unavailable R rather than attempting to execute R with Python."""
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "04_R_Code_Paper"
             pdir.mkdir(parents=True)
@@ -127,6 +183,12 @@ class LocalAuditorTests(unittest.TestCase):
 
             self.assertEqual(res[0]["status"], "could_not_run")
             self.assertIn("Rscript", res[0]["reason"])
+
+    def test_ocr_reports_missing_optional_dependencies(self) -> None:
+        """Explain missing OCR packages instead of silently returning no text."""
+        with patch.dict("sys.modules", {"pdf2image": None, "pytesseract": None}):
+            with self.assertRaisesRegex(RuntimeError, "OCR was requested"):
+                _try_ocr_page(Path("paper.pdf"), 1)
 
 
 if __name__ == "__main__":

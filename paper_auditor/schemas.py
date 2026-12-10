@@ -54,10 +54,14 @@ class PaperDossier(BaseModel):
     recommendation: Recommendation
     confidence: Confidence
     recommendation_rationale: str
+    excluded_assessment_sources: list[str] = Field(default_factory=list)
+    execution_time_seconds: float | None = Field(default=None, ge=0)
+    estimated_api_cost_usd: float | None = Field(default=None, ge=0)
 
     @field_validator("summary")
     @classmethod
     def enforce_summary_word_limit(cls, value: str) -> str:
+        """Reject dossier summaries that exceed the competition's 150-word limit."""
         words = value.strip().split()
         if len(words) > 150:
             raise ValueError(f"Summary exceeds 150 words ({len(words)} words).")

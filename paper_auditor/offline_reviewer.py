@@ -33,6 +33,7 @@ _STOPWORDS = {
 
 
 def _split_sentences(text: str) -> list[str]:
+    """Split extracted text into nontrivial sentence candidates."""
     cleaned = re.sub(r"\s+", " ", text).strip()
     if not cleaned:
         return []
@@ -40,6 +41,7 @@ def _split_sentences(text: str) -> list[str]:
 
 
 def _fit_summary_150_words(title: str, claims: list[str], data_checks: list[dict[str, Any]]) -> str:
+    """Create the required short summary from the title and audit counts."""
     base = (
         f"Local offline audit of '{title}'. "
         f"Extracted {len(claims)} candidate claim(s) and checked {len(data_checks)} table/sheet source(s)."
@@ -53,6 +55,7 @@ def _fit_summary_150_words(title: str, claims: list[str], data_checks: list[dict
 
 
 def _extract_claims_with_locations(manifest: dict[str, Any], limit: int = 5) -> list[tuple[str, str, str]]:
+    """Find a bounded set of claim-like sentences and preserve their page locations."""
     candidates: list[tuple[str, str, str]] = []
     paper_pdf = manifest.get("paper_pdf") or {}
     for page_obj in paper_pdf.get("pages", []):
@@ -72,6 +75,7 @@ def _extract_claims_with_locations(manifest: dict[str, Any], limit: int = 5) -> 
 
 
 def _claim_tokens(text: str) -> set[str]:
+    """Normalize claim words for conservative matching against table labels."""
     return {
         tok.lower()
         for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_-]{2,}", text)
@@ -122,6 +126,7 @@ def audit_paper_offline(
     data_checks: list[dict[str, Any]],
     script_checks: list[dict[str, Any]] | None = None,
 ) -> PaperDossier:
+    """Build a heuristic dossier using only the ingested paper and its allowed data."""
     paper_id = manifest["paper_id"]
     title = paper_id.replace("_", " ")
     raw_claims = _extract_claims_with_locations(manifest, limit=5)
@@ -225,10 +230,6 @@ def audit_paper_offline(
         )
 
     documented_problems: list[str] = []
-    for supp_path in manifest.get("supplements", {}):
-        lower = supp_path.lower()
-        if "correction" in lower or "erratum" in lower:
-            documented_problems.append(f"Correction/erratum supplement present at {supp_path}.")
     documented_problems.extend(failed_items)
 
     missing_information: list[str] = []
@@ -246,10 +247,10 @@ def audit_paper_offline(
         )
     ]
 
-    if failed_items or any("correction" in s.lower() for s in manifest.get("supplements", {})):
+    if failed_items:
         rec: Recommendation = "Major revision"
         conf: Confidence = "Medium"
-        rec_rationale = "Corrections, script failures, or missing reproduction artifacts limit confidence."
+        rec_rationale = "Script failures or missing reproduction artifacts limit confidence."
     elif any(ev.verdict == "Verified" for ev in evidence_check):
         rec = "Minor revision"
         conf = "Low"
@@ -281,6 +282,10 @@ def audit_paper_offline(
         recommendation=rec,
         confidence=conf,
         recommendation_rationale=rec_rationale,
+        excluded_assessment_sources=[
+            f"{item['path']} (excluded: {item['category']})"
+            for item in manifest.get("excluded_assessment_sources", [])
+        ],
     )
 
 
@@ -288,6 +293,7 @@ def build_collection_summary_offline(
     dossiers: list[PaperDossier],
     manifests: list[dict[str, Any]] | None = None,
 ) -> CollectionSummary:
+    """Summarize simple shared-cohort and recommendation signals across dossiers."""
     manifests = manifests or []
     shared_groups: list[SharedDatasetGroup] = []
     conflicts: list[CrossPaperConflict] = []
@@ -334,14 +340,14 @@ def build_collection_summary_offline(
             CrossPaperConflict(
                 topic="Uneven evidence and revision readiness across collection",
                 papers_involved=[d.paper_id for d in dossiers],
-                description="Dossiers yield different recommendations due to uneven availability of data tables, corrections, and scripts.",
+                description="Dossiers yield different recommendations due to uneven availability of data tables and scripts.",
                 citations=[],
             )
         )
 
     needed = [
         "Complete analysis scripts and raw/processed datasets to verify every statistical claim end-to-end.",
-        "Explicit cross-checking of errata/correction supplements against primary result tables.",
+        "Manual verification of candidate shared cohorts against each paper's own text and cited sources.",
     ]
 
     return CollectionSummary(

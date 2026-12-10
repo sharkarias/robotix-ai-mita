@@ -15,7 +15,8 @@ This project creates a structured, source-linked audit dossier for each paper fo
 
 ### Paper and supplement ingestion
 
-- Extracts text from `paper.pdf` and PDFs under `supplements/`, retaining physical PDF page numbers.
+- Extracts text from `paper.pdf` and eligible PDFs under `supplements/`, retaining physical PDF page numbers.
+- Excludes supplementary files whose paths or document openings identify likely peer reviews, replication studies, commentaries, corrections, retractions, or published re-analyses. Exclusions are listed in the dossier. This conservative heuristic is not a substitute for checking ambiguous materials manually.
 - Optionally attempts OCR on pages with fewer than 40 extracted characters with `--ocr`.
 - Reads a paper folder's root `README.md`.
 - Parses CSV, Excel (`.xlsx`), and legacy Excel (`.xls`) files. It records dimensions, columns, and up to 500 CSV rows or 250 rows per workbook sheet.
@@ -48,20 +49,19 @@ This project creates a structured, source-linked audit dossier for each paper fo
 ## Project Files
 
 ```text
-project_readme.md
+README.md
 paper_auditor/
 ├── citations.py         # Citation path, location, and excerpt checks
 ├── ingest.py            # PDF/OCR, table, text/code, and R-data ingestion
 ├── offline_reviewer.py  # Rule-based paper and collection reviews
 ├── requirements.txt     # Python dependencies
-├── reviewer.py          # Gemini review helper functions (not called by current CLI)
 ├── run_review.py        # CLI, folder discovery, and Markdown/JSON output
 ├── schemas.py           # Pydantic dossier and collection-summary schemas
 ├── test_auditor.py      # Focused unit tests
 └── verify_data.py       # Table statistics and optional script execution
 ```
 
-`reviewer.py` contains Gemini API helper functions, but the current `run_review.py` CLI does not expose or call a Gemini backend. The supported CLI workflow described below is offline.
+The supported CLI is local and offline; it uses no AI model, API provider, or API key.
 
 ## Input Folder Layout
 
@@ -77,7 +77,7 @@ AI_Robotix_Hackathon_Papers/
 │   │   ├── figure_1b_diabetes_incidence_counts.csv
 │   │   └── table_3_model_discrimination.csv
 │   └── supplements/
-│       └── correction.pdf
+│       └── supplementary_information.pdf
 ├── 02_Cohen_2018_CancerSEEK/
 │   ├── paper.pdf
 │   └── data/
@@ -85,7 +85,9 @@ AI_Robotix_Hackathon_Papers/
 └── ...
 ```
 
-The primary manuscript must be named `paper.pdf`. Supplement PDFs are read from `supplements/`.
+The primary manuscript must be named `paper.pdf`. Eligible supplement PDFs are read from `supplements/`; likely prohibited assessment documents are excluded.
+
+Do not commit or redistribute Competition Data. Keep downloaded competition papers and data in the ignored `ai-robotix-hackathon\AI_Robotix_Hackathon_Papers\` folder, or another local-only location.
 
 ## Setup
 
@@ -102,7 +104,7 @@ The default offline workflow requires no API key. Optional capabilities have ext
 
 ## Run the Auditor
 
-Run these commands from the repository root (`C:\Users\maria\Downloads\robotix-mita` in this workspace).
+Run these commands from the repository root (the directory containing this `README.md`).
 
 ### Audit a collection
 
@@ -156,6 +158,7 @@ Each dossier includes:
 - Citation guardrail warnings, if validation finds a problem.
 
 The collection summary is generated only when more than one paper is discovered.
+Regenerate any dossiers created before the assessment-source filter was added; do not rely on or submit stale output from an earlier run.
 
 ## Run the Tests
 
@@ -167,15 +170,15 @@ python -m unittest discover -s paper_auditor -p "test*.py" -v
 
 The tests cover collection discovery with a root README, conservative and row-matched offline verdicts, citation checks/rendering, Python script execution from a temporary copy, and behavior when `Rscript` is unavailable.
 
-## Recent Implementation Updates
+## Competition Submission Checklist
 
-- Fixed collection-first discovery so a root README no longer causes a collection to be treated as one paper; nested `AI_Robotix_Hackathon_Papers/` collections are supported.
-- Added local offline CLI routing and offline claim/collection dossier generation. No API key is needed for the current CLI.
-- Added optional OCR, text/code ingestion, and opt-in Python/R script checks.
-- Made row-level topic-and-number matching more conservative so an unrelated number in a table does not by itself verify a claim.
-- Expanded citation validation to check excerpts and applicable page, row, and sheet bounds; added collection citation validation and Markdown rendering.
-- Made Python script execution use the active interpreter, which avoids the Windows `python3` Store alias. Missing `Rscript` is reported instead of attempting to run an R script with Python.
-- Added focused unit tests for the above workflows.
+- The supported CLI uses no model/API and has an estimated API cost of $0 per paper. It prints and records elapsed run time per paper.
+- The supported CLI uses no model/API and has an estimated API cost of $0 per paper. It records elapsed run time per paper.
+- Do not search for or use peer reviews, replication studies, commentaries, corrections, retraction notices, or published re-analyses. The auditor filters likely matching supplementary documents by path/title, but ambiguous files still require your review.
+- Do not upload confidential manuscripts, restricted data, or identifiable personal information.
+- If publicly sharing Competition Code, share it on the competition's Kaggle discussion forum or notebook and use an OSI-approved license for code you have the right to license. Credit reused code, models, and data in the Writeup.
+- Keep Competition Data out of public repositories. This project does not add a license because the project owner must choose and authorize one.
+- The competition requires individual participation and one Kaggle Writeup; confirm eligibility, registration, and the final linked code version yourself.
 
 ## Limitations
 
@@ -184,4 +187,5 @@ The tests cover collection discovery with a root README, conservative and row-ma
 - `Contradicted` is part of the dossier schema but is not currently produced by the offline reviewer.
 - Row-level claim matching uses at most 200 rows per table/sheet. Ingestion retains at most 500 CSV rows and 250 rows per Excel sheet; files may contain additional data.
 - Only the named manuscript PDF, supplement PDFs under `supplements/`, the listed table/text formats, and `.rda` files receive specialized processing. Scanned PDF OCR is optional and depends on external OCR tools.
-- Collection-wide shared-cohort and conflict findings are simple heuristics and require manual confirmation.#
+- Collection-wide shared-cohort and conflict findings are simple heuristics and require manual confirmation.
+- Assessment-document filtering uses filenames and document openings; it may miss a prohibited document with a generic title, so inspect ambiguous files without relying on or extracting their assessments.#

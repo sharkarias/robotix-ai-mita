@@ -13,6 +13,7 @@ from verify_data import run_deterministic_data_checks, run_script_checks
 
 
 def _format_citations(citations: list[Citation]) -> str:
+    """Render dossier citations as a compact Markdown string."""
     if not citations:
         return "None provided"
     return "; ".join(
@@ -22,6 +23,7 @@ def _format_citations(citations: list[Citation]) -> str:
 
 
 def render_dossier_markdown(dossier: PaperDossier, citation_warnings: list[str]) -> str:
+    """Render one structured paper dossier and its validation warnings."""
     lines: list[str] = [
         f"# Review Dossier: {dossier.title} (`{dossier.paper_id}`)",
         "",
@@ -79,6 +81,21 @@ def render_dossier_markdown(dossier: PaperDossier, citation_warnings: list[str])
         f"- **Rationale:** {dossier.recommendation_rationale}",
     ])
 
+    lines.extend(["", "## Competition-Rule Exclusions"])
+    lines.extend(
+        [f"- {source}" for source in dossier.excluded_assessment_sources]
+        or ["- No likely prohibited assessment documents were detected."]
+    )
+
+    lines.extend([
+        "",
+        "## Run Metadata",
+        f"- **Elapsed time:** {dossier.execution_time_seconds:.2f} seconds"
+        if dossier.execution_time_seconds is not None else "- **Elapsed time:** Not recorded",
+        f"- **Estimated API cost:** ${dossier.estimated_api_cost_usd:.4f}"
+        if dossier.estimated_api_cost_usd is not None else "- **Estimated API cost:** Not recorded",
+    ])
+
     if citation_warnings:
         lines.extend(["", "## Citation Guardrail Warnings"])
         lines.extend([f"- {w}" for w in citation_warnings])
@@ -87,6 +104,7 @@ def render_dossier_markdown(dossier: PaperDossier, citation_warnings: list[str])
 
 
 def render_collection_markdown(summary: CollectionSummary, warnings: list[str] | None = None) -> str:
+    """Render a collection summary and any citation-validation warnings."""
     lines: list[str] = [
         "# Collection Summary",
         "",
@@ -124,6 +142,7 @@ def render_collection_markdown(summary: CollectionSummary, warnings: list[str] |
 
 
 def _looks_like_paper_folder(folder: Path) -> bool:
+    """Return whether a directory has one of the expected paper-folder markers."""
     if not folder.is_dir():
         return False
     return (folder / "paper.pdf").exists() or (folder / "data").exists() or (folder / "supplements").exists()
@@ -131,7 +150,8 @@ def _looks_like_paper_folder(folder: Path) -> bool:
 
 def discover_paper_folders(target: Path) -> list[Path]:
     """
-    Collection-first discovery:
+    Find paper folders, preferring child papers in collection directories.
+
     1. If target contains child paper folders (directly or under AI_Robotix_Hackathon_Papers/),
        return those child paper folders even if target has a root README.md.
     2. Otherwise, if target itself looks like a single paper folder, return [target].
@@ -160,6 +180,7 @@ def discover_paper_folders(target: Path) -> list[Path]:
 
 
 def main() -> None:
+    """Parse CLI options, audit every discovered paper, and write reports."""
     parser = argparse.ArgumentParser(description="Locally audit scientific papers, data, and supplements.")
     parser.add_argument("--input-dir", required=True, help="Path to a single paper folder or collection folder")
     parser.add_argument("--out-dir", required=True, help="Directory where dossiers and summary will be written")
@@ -195,6 +216,8 @@ def main() -> None:
         script_checks = run_script_checks(folder, execute=args.run_code)
         dossier = audit_paper_offline(manifest, data_checks, script_checks=script_checks)
         elapsed = time.perf_counter() - t0
+        dossier.execution_time_seconds = round(elapsed, 3)
+        dossier.estimated_api_cost_usd = 0.0
 
         known_files = {
             p.relative_to(folder).as_posix()

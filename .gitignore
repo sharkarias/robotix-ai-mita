@@ -1,0 +1,5 @@
+/ai-robotix-hackathon/AI_Robotix_Hackathon_Papers/
+/outputs/
+/paper_auditor/outputs/
+**/__pycache__/
+*.py[cod]

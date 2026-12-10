@@ -7,6 +7,7 @@ from schemas import Citation, CollectionSummary, PaperDossier
 
 
 def _source_corpus_for_file(manifest: dict[str, Any], rel_path: str) -> str:
+    """Build the ingested text used to verify a citation excerpt."""
     parts: list[str] = []
     if rel_path == "paper.pdf" and manifest.get("paper_pdf"):
         for p in manifest["paper_pdf"].get("pages", []):
@@ -37,6 +38,7 @@ def validate_single_citation(
     manifest: dict[str, Any],
     known_files: set[str],
 ) -> list[str]:
+    """Check one citation's file, location bounds, and excerpt against source data."""
     warnings: list[str] = []
     normalized = c.file_path.lstrip("./")
     if normalized not in known_files:
@@ -93,6 +95,7 @@ def validate_dossier_citations(
     manifest: dict[str, Any],
     known_files: set[str],
 ) -> list[str]:
+    """Validate all citations attached to a paper dossier."""
     warnings: list[str] = []
     all_citations: list[Citation] = []
     for item in dossier.evidence_check:
@@ -111,6 +114,7 @@ def validate_collection_citations(
     manifests_by_paper: dict[str, dict[str, Any]],
     known_files_by_paper: dict[str, set[str]],
 ) -> list[str]:
+    """Validate collection-summary citations against their corresponding papers."""
     warnings: list[str] = []
     all_cites: list[Citation] = []
     for item in summary.conflicting_findings:
