@@ -118,13 +118,16 @@ The tests cover collection discovery with a root README, conservative and row-ma
 
 ### Offline review dossiers
 
-- Extracts candidate claims using text cues from the paper PDF. The default maximum is five per paper; use `--max-claims N` to change it, or `--max-claims 0` to include all cue matches.
-- Marks a claim `Verified` only when there is both topical word overlap with a table column/row label and a matching numeric value in that same row. Otherwise the offline reviewer uses `Cannot be assessed`; it does not currently assign `Contradicted`.
+- Extracts candidate claims using text cues from the paper PDF. When a cap applies, result-like sentences are prioritized over likely background or methods text; this remains a heuristic. The default maximum is five per paper; use `--max-claims N` to change it, or `--max-claims 0` to include all cue matches.
+- Marks a claim `Verified` only when there is both topical word overlap with a table column/row label and a matching numeric value in that same row. `Cannot be assessed` means no automatic match was found; it does not mean the claim is unsupported. The per-claim report lists the structured sources searched.
+- The automatic row matcher searches structured CSV/Excel rows only. It accepts a row with topical overlap and at least one matching claim number; it does not verify every detail in a sentence, parse tables embedded in PDFs, or interpret scientific meaning. `Verified` means a heuristic row match was found, not that the full claim was independently validated.
 - Produces a validated `PaperDossier` with a summary capped at 150 words, evidence checks, data/code results, reporting gaps, author questions, and a recommendation.
 - For multiple papers, writes a collection summary. Shared-cohort candidates come from a fixed list of terms (such as APOE, Alzheimer's, Framingham, ROSMAP, and TCGA). The current conflict summary reflects differences in dossier recommendations, not a full scientific comparison.
 
 ### Citation checks and reports
 
+- Shows the exact manuscript page and excerpt for each extracted claim, plus the matching data file and row excerpt when the row-level check finds a match.
+- Separates automated screening limitations from concerns based on the inspected file inventory; author questions based on missing files are labeled as inventory findings rather than given an unrelated paper-page citation.
 - Checks cited paths against files in each paper folder.
 - Checks PDF page bounds, workbook sheet names, and tabular row bounds when these are present in a citation location.
 - Checks excerpts against the ingested source text or table records when possible.

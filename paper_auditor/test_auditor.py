@@ -47,6 +47,8 @@ class LocalAuditorTests(unittest.TestCase):
             checks = run_deterministic_data_checks(pdir)
             dossier = audit_paper_offline(manifest, checks)
             self.assertEqual(dossier.evidence_check[0].verdict, "Cannot be assessed")
+            self.assertIn("not establish that the claim is unsupported", dossier.evidence_check[0].rationale)
+            self.assertEqual(dossier.evidence_check[0].sources_checked, ["data/vals.csv"])
 
     def test_row_and_topic_match_verifies_claim(self) -> None:
         """Verify a claim only when a matching topic and number share a data row."""
@@ -66,9 +68,21 @@ class LocalAuditorTests(unittest.TestCase):
                 "text_and_code_files": {},
                 "other_files": [],
             }
+            manifest["data_files"] = ingest_paper_folder(pdir)["data_files"]
             checks = run_deterministic_data_checks(pdir)
             dossier = audit_paper_offline(manifest, checks)
             self.assertEqual(dossier.evidence_check[0].verdict, "Verified")
+            self.assertEqual(dossier.evidence_check[0].sources_checked, ["data/vals.csv"])
+            self.assertEqual(dossier.evidence_check[0].citations[1].location, "data/vals.csv, row 1")
+            self.assertEqual(
+                dossier.evidence_check[0].citations[1].excerpt,
+                "biomarker=panel_a sensitivity=73.4",
+            )
+            self.assertIn("does not confirm every part", dossier.evidence_check[0].rationale)
+            self.assertEqual(
+                validate_dossier_citations(dossier, manifest, {"paper.pdf", "data/vals.csv"}),
+                [],
+            )
 
     def test_claim_count_can_be_limited_or_unlimited(self) -> None:
         """Respect a requested claim cap and allow zero to mean unlimited."""
@@ -97,6 +111,29 @@ class LocalAuditorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Claim limit"):
             audit_paper_offline(manifest, [], max_claims=-1)
 
+    def test_claim_limit_prioritizes_result_like_sentences(self) -> None:
+        """Prefer result-style evidence over method descriptions when applying a cap."""
+        manifest = {
+            "paper_id": "Claim_Ranking_Test",
+            "paper_pdf": {
+                "pages": [{
+                    "page": 1,
+                    "text": (
+                        "We used a risk score for 18 loci in this cohort. "
+                        "The odds ratio was 1.12, showing an increased risk of disease."
+                    ),
+                }],
+            },
+            "supplements": {},
+            "data_files": {},
+            "text_and_code_files": {},
+            "other_files": [],
+        }
+
+        dossier = audit_paper_offline(manifest, [], max_claims=1)
+
+        self.assertIn("odds ratio", dossier.evidence_check[0].claim_text)
+
     def test_excerpt_and_collection_citation_validation(self) -> None:
         """Check citation excerpts, collection references, and rendered warnings."""
         manifest = {
@@ -108,6 +145,11 @@ class LocalAuditorTests(unittest.TestCase):
             "other_files": [],
         }
         d1 = audit_paper_offline(manifest, [])
+        self.assertEqual(d1.questions_for_authors[0].citations, [])
+        rendered = render_dossier_markdown(d1, [])
+        self.assertIn("Assessment Scope", rendered)
+        self.assertIn("folder inventory; no direct paper citation", rendered)
+        self.assertIn("not evidence that the claim lacks support", rendered)
         d2 = audit_paper_offline(
             {
                 "paper_id": "B_Alzheimers",

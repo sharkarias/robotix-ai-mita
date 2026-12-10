@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from schemas import (
+    ASSESSMENT_SCOPE,
     AuthorQuestion,
     ClaimEvidence,
     CollectionSummary,
@@ -24,6 +25,18 @@ _CLAIM_CUES = re.compile(
     r"transcriptomic|clusters?|risk)\b",
     re.IGNORECASE,
 )
+_RESULT_CUES = re.compile(
+    r"\b(we found|we observed|we report|our results|results? show|"
+    r"odds ratio|relative risk|c statistic|confidence interval|"
+    r"reclassif(?:ied|ication)|increased by|decreased by|did not improve|"
+    r"improved|predicted|conclusions?)\b",
+    re.IGNORECASE,
+)
+_NONRESULT_CUES = re.compile(
+    r"\b(hypothesis|we tested|we genotyped|we used|we constructed|we asked|"
+    r"we calculated|we evaluated|background|introduction|methods)\b",
+    re.IGNORECASE,
+)
 
 _STOPWORDS = {
     "the", "and", "for", "with", "from", "that", "this", "were", "was",
@@ -38,6 +51,20 @@ def _split_sentences(text: str) -> list[str]:
     if not cleaned:
         return []
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if len(s.strip()) > 25]
+
+
+def _claim_candidate_score(text: str) -> int:
+    """Prefer result-like statements over titles, background, and methods when capped."""
+    score = 0
+    if _RESULT_CUES.search(text):
+        score += 4
+    if re.search(r"\b\d+(?:\.\d+)?\b", text):
+        score += 1
+    if _NONRESULT_CUES.search(text):
+        score -= 3
+    if re.match(r"^\s*(?:original article|abstract background|introduction|methods?)\b", text, re.IGNORECASE):
+        score -= 4
+    return score
 
 
 def _fit_summary_150_words(title: str, claims: list[str], data_checks: list[dict[str, Any]]) -> str:
@@ -71,8 +98,6 @@ def _extract_claims_with_locations(
         for sent in _split_sentences(page_obj.get("text", "")):
             if _CLAIM_CUES.search(sent):
                 candidates.append((sent[:280], "paper.pdf", f"page {page_num}"))
-            if limit is not None and len(candidates) >= limit:
-                return candidates
 
     if not candidates and paper_pdf.get("pages"):
         first_page = paper_pdf["pages"][0]
@@ -82,7 +107,15 @@ def _extract_claims_with_locations(
         for sent in fallback_sentences:
             candidates.append((sent[:280], "paper.pdf", f"page {first_page.get('page', 1)}"))
 
-    return candidates
+    if limit is None or len(candidates) <= limit:
+        return candidates
+
+    ranked_indices = sorted(
+        range(len(candidates)),
+        key=lambda index: (-_claim_candidate_score(candidates[index][0]), index),
+    )[:limit]
+    selected_indices = set(ranked_indices)
+    return [candidate for index, candidate in enumerate(candidates) if index in selected_indices]
 
 
 def _claim_tokens(text: str) -> set[str]:
@@ -201,19 +234,27 @@ def audit_paper_offline(
         f.lower().endswith((".py", ".r", ".rmd", ".sh", ".m", ".jl"))
         for f in list(manifest.get("text_and_code_files", {}).keys()) + manifest.get("other_files", [])
     )
-    if not has_code:
-        could_not_run_items.append("No executable analysis scripts or notebooks provided in the paper folder.")
-
     evidence_check: list[ClaimEvidence] = []
     for idx, (claim_text, fpath, loc) in enumerate(raw_claims or [(main_claims[0], "paper.pdf", "page 1")], start=1):
         claim_numbers = [float(n) for n in re.findall(r"\b\d+(?:\.\d+)?\b", claim_text)]
         matched = _find_matching_table_row(claim_text, claim_numbers, data_checks)
+        searched_sources = [
+            str(chk.get("source") or chk.get("file_path"))
+            for chk in data_checks
+        ]
 
         verdict: Verdict = "Cannot be assessed"
-        rationale = (
-            "No row with matching topic/column terms and claim numbers was verified in the provided tables; "
-            "offline deterministic checks do not guess or infer semantic support."
-        )
+        if searched_sources:
+            rationale = (
+                "No automatic row match was found in the inspected CSV/Excel sources. "
+                "This does not establish that the claim is unsupported; PDF tables and scientific "
+                "interpretation are outside this check."
+            )
+        else:
+            rationale = (
+                "No structured CSV/Excel rows were available for the automatic check. "
+                "This does not establish that the claim is unsupported."
+            )
         cites = [{"paper_id": paper_id, "file_path": fpath, "location": loc, "excerpt": claim_text[:160]}]
 
         if matched is not None:
@@ -221,14 +262,22 @@ def audit_paper_offline(
             verdict = "Verified"
             row_loc = f"{chk['source']}, row {row['row_number']}"
             rationale = (
-                f"Matched topical terms and numeric values ({', '.join(str(v) for v in matched_vals[:4])}) "
-                f"in {row_loc}."
+                f"Automatic row match: topical terms and numeric values "
+                f"({', '.join(str(v) for v in matched_vals[:4])}) matched in {row_loc}. "
+                "The screen does not confirm every part of the claim or its scientific interpretation."
+            )
+            row_excerpt = " ".join(
+                row.get("source_values", [])
+                or [
+                    *row.get("labels", []),
+                    *(f"{name}={value}" for name, value in row.get("numeric_fields", {}).items()),
+                ]
             )
             cites.append({
                 "paper_id": paper_id,
                 "file_path": chk["file_path"],
                 "location": row_loc,
-                "excerpt": f"matched={matched_vals[:4]}",
+                "excerpt": row_excerpt,
             })
 
         evidence_check.append(
@@ -238,6 +287,7 @@ def audit_paper_offline(
                 verdict=verdict,
                 rationale=rationale,
                 citations=cites,
+                sources_checked=searched_sources,
             )
         )
 
@@ -248,29 +298,39 @@ def audit_paper_offline(
     if not manifest.get("data_files"):
         missing_information.append("No data files found in data/ directory.")
     if not has_code:
-        missing_information.append("Original analysis/modeling source code is not included in the folder.")
+        missing_information.append("No recognized analysis code files were found in the inspected folder.")
     missing_information.extend(could_not_run_items)
 
     questions = [
         AuthorQuestion(
-            question="Can you provide the complete analysis code and underlying datasets needed to reproduce every reported statistic and table row?",
-            related_claim_or_gap="Reproducibility and missing code/data",
-            citations=[{"paper_id": paper_id, "file_path": "paper.pdf", "location": "page 1"}],
+            question="Can you provide the analysis code or notebooks used to produce the reported tables and statistics, if available?",
+            related_claim_or_gap="No analysis code was found in the inspected folder",
+            citations=[],
         )
     ]
 
     if failed_items:
         rec: Recommendation = "Major revision"
         conf: Confidence = "Medium"
-        rec_rationale = "Script failures or missing reproduction artifacts limit confidence."
+        rec_rationale = (
+            "A script failed or a required reproduction artifact could not be used. "
+            "This is a low-confidence screening flag, not an independent scientific judgment."
+        )
     elif any(ev.verdict == "Verified" for ev in evidence_check):
         rec = "Minor revision"
         conf = "Low"
-        rec_rationale = "At least one claim matched row-level tabular values offline, but end-to-end reproduction requires complete scripts."
+        rec_rationale = (
+            "At least one claim matched row-level tabular values, but this heuristic does not validate "
+            "the scientific result or reproduce the analysis."
+        )
     else:
         rec = "Major revision"
         conf = "Low"
-        rec_rationale = "Insufficient row-matched tabular evidence or code in the folder to verify claims offline."
+        rec_rationale = (
+            "No claim matched the automatic row-level screen. This does not establish that claims are "
+            "unsupported; manual review is needed. Treat this recommendation as a low-confidence "
+            "screening flag, not a scientific judgment."
+        )
 
     summary = _fit_summary_150_words(title, main_claims, data_checks)
 
@@ -278,6 +338,7 @@ def audit_paper_offline(
         paper_id=paper_id,
         title=title,
         summary=summary,
+        assessment_scope=ASSESSMENT_SCOPE,
         main_claims=main_claims,
         evidence_check=evidence_check,
         data_and_code_check=DataAndCodeCheck(

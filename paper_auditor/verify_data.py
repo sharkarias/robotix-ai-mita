@@ -141,7 +141,8 @@ def _check_dataframe(rel_path: str, sheet_name: str | None, df: pd.DataFrame) ->
                 "max": float(series.max()),
             }
 
-    for r_idx, row in df.iterrows():
+    source_records = df.to_dict(orient="records")
+    for row_index, (r_idx, row) in enumerate(df.iterrows()):
         nums: dict[str, float] = {}
         labels: list[str] = []
         for col in df.columns:
@@ -159,6 +160,10 @@ def _check_dataframe(rel_path: str, sheet_name: str | None, df: pd.DataFrame) ->
             "row_number": int(r_idx) + 1,
             "labels": labels[:8],
             "numeric_fields": nums,
+            "source_values": [
+                f"{column}={value}"
+                for column, value in source_records[row_index].items()
+            ],
         })
 
     ratio_checks: list[dict[str, Any]] = []

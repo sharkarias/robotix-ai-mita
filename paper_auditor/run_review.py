@@ -30,6 +30,9 @@ def render_dossier_markdown(dossier: PaperDossier, citation_warnings: list[str])
         "## Summary",
         dossier.summary,
         "",
+        "## Assessment Scope",
+        dossier.assessment_scope,
+        "",
         "## Main Claims",
     ]
     for idx, claim in enumerate(dossier.main_claims, start=1):
@@ -37,9 +40,26 @@ def render_dossier_markdown(dossier: PaperDossier, citation_warnings: list[str])
 
     lines.extend(["", "## Evidence Check"])
     for ev in dossier.evidence_check:
+        if ev.verdict == "Verified":
+            interpretation = (
+                "The row-matching heuristic found topical overlap and at least one matching number; "
+                "it did not verify every part of the claim."
+            )
+        elif ev.verdict == "Cannot be assessed":
+            interpretation = (
+                "No automatic match was found; this is not evidence that the claim lacks support. "
+                "Manual review is needed."
+            )
+        else:
+            interpretation = "Conflicting evidence was identified; review the cited source."
         lines.append(f"### Claim {ev.claim_number}: {ev.claim_text}")
         lines.append(f"- **Verdict:** {ev.verdict}")
+        lines.append(f"- **What this means:** {interpretation}")
         lines.append(f"- **Rationale:** {ev.rationale}")
+        lines.append(
+            "- **Structured sources searched:** "
+            + (", ".join(f"`{source}`" for source in ev.sources_checked) or "None")
+        )
         lines.append(f"- **Citations:** {_format_citations(ev.citations)}")
         lines.append("")
 
@@ -56,11 +76,13 @@ def render_dossier_markdown(dossier: PaperDossier, citation_warnings: list[str])
 
     lines.extend([
         "",
-        "## Reporting Gaps",
-        "### Documented Problems",
+        "## Concerns and Missing Information",
+        "Findings below are based on inspected files or execution checks; they are not conclusions that a paper's claims are false.",
+        "",
+        "### Execution Findings",
     ])
     lines.extend([f"- {x}" for x in (dossier.reporting_gaps.documented_problems or ["None noted"])])
-    lines.extend(["", "### Missing Information"])
+    lines.extend(["", "### Folder Inventory Findings"])
     lines.extend([f"- {x}" for x in (dossier.reporting_gaps.missing_information or ["None noted"])])
 
     lines.extend(["", "## Questions for the Authors"])
@@ -68,7 +90,7 @@ def render_dossier_markdown(dossier: PaperDossier, citation_warnings: list[str])
         for q in dossier.questions_for_authors:
             lines.append(
                 f"- **Regarding {q.related_claim_or_gap}:** {q.question} "
-                f"*(Citations: {_format_citations(q.citations)})*"
+                f"*(Basis: {_format_citations(q.citations) if q.citations else 'folder inventory; no direct paper citation'})*"
             )
     else:
         lines.append("- None")

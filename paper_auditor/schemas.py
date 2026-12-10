@@ -7,6 +7,13 @@ from pydantic import BaseModel, Field, field_validator
 Verdict = Literal["Verified", "Contradicted", "Cannot be assessed"]
 Recommendation = Literal["Accept", "Minor revision", "Major revision", "Reject"]
 Confidence = Literal["High", "Medium", "Low"]
+ASSESSMENT_SCOPE = (
+    "Automated row screen only: a candidate claim needs topical overlap with a row or column label "
+    "and at least one claim number matching a numeric cell in that row within 0.001. The check does "
+    "not verify every detail in a sentence, parse tables embedded in PDFs, or interpret scientific "
+    "meaning. 'Verified' means a heuristic row match was found; 'Cannot be assessed' means no match "
+    "was found, not that the claim lacks support."
+)
 
 
 class Citation(BaseModel):
@@ -22,6 +29,10 @@ class ClaimEvidence(BaseModel):
     verdict: Verdict
     rationale: str
     citations: list[Citation] = Field(default_factory=list)
+    sources_checked: list[str] = Field(
+        default_factory=list,
+        description="Structured CSV/Excel sources searched by the automatic row matcher",
+    )
 
 
 class DataAndCodeCheck(BaseModel):
@@ -46,6 +57,10 @@ class PaperDossier(BaseModel):
     paper_id: str
     title: str
     summary: str = Field(..., description="What the paper claims, in 150 words or fewer")
+    assessment_scope: str = Field(
+        default=ASSESSMENT_SCOPE,
+        description="What the automated evidence check covers and does not establish",
+    )
     main_claims: list[str] = Field(..., min_length=1)
     evidence_check: list[ClaimEvidence] = Field(..., min_length=1)
     data_and_code_check: DataAndCodeCheck
